@@ -49,7 +49,6 @@ const PHOTO_LABELS: Record<PhotoKey, string> = {
 
 const CATEGORY_KEYS: CategoryKey[] = [
   'sundae',
-  'bungeoppang',
   'dakkochi',
   'mandu',
   'takoyaki',
@@ -58,6 +57,7 @@ const CATEGORY_KEYS: CategoryKey[] = [
   'hotteok',
   'hoe',
   'other',
+  'bungeoppang',
 ];
 
 /** 월~일 순서 */

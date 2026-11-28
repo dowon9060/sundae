@@ -33,11 +33,6 @@ const TABS: { key: StoreCategory; label: string; chipLabel: string }[] = [
     chipLabel: CHIP_LABELS.sundae,
   },
   {
-    key: 'bungeoppang',
-    label: CATEGORY_LABELS.bungeoppang,
-    chipLabel: CHIP_LABELS.bungeoppang,
-  },
-  {
     key: 'dakkochi',
     label: CATEGORY_LABELS.dakkochi,
     chipLabel: CHIP_LABELS.dakkochi,
@@ -65,6 +60,12 @@ const TABS: { key: StoreCategory; label: string; chipLabel: string }[] = [
   },
   { key: 'hoe', label: CATEGORY_LABELS.hoe, chipLabel: CHIP_LABELS.hoe },
   { key: 'other', label: CATEGORY_LABELS.other, chipLabel: CHIP_LABELS.other },
+  // 전체 노출에서 제외 — 칩은 맨 뒤
+  {
+    key: 'bungeoppang',
+    label: CATEGORY_LABELS.bungeoppang,
+    chipLabel: CHIP_LABELS.bungeoppang,
+  },
 ];
 
 interface Props {

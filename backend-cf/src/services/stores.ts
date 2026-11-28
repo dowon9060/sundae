@@ -273,6 +273,10 @@ export async function listNearbyStores(
   if (opts.category && opts.category !== 'all') {
     query += ` AND s.category = ?`;
     binds.push(opts.category);
+  } else {
+    // 기본(전체) 노출에서는 붕어빵·잉어빵 제외 — 해당 칩 선택 시에만 표시
+    query += ` AND s.category != ?`;
+    binds.push('bungeoppang');
   }
 
   const rows = await env.DB.prepare(query).bind(...binds).all<NearbyRow>();

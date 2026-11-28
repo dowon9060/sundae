@@ -87,7 +87,7 @@ export interface LocationSearchResult {
 
 export const CATEGORY_LABELS: Record<Exclude<StoreCategory, 'all'>, string> = {
   sundae: '순대차',
-  bungeoppang: '붕어빵',
+  bungeoppang: '붕어빵·잉어빵',
   dakkochi: '닭꼬치',
   mandu: '만두',
   takoyaki: '타코야키',
