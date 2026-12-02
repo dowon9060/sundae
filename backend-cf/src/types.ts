@@ -30,6 +30,11 @@ export interface Env {
    * 로컬 .dev.vars / 배포 secret 으로만 주입한다.
    */
   ADMIN_KEY?: string;
+  /**
+   * 앱 API 키 — X-Sundaecha-App-Key 헤더와 일치해야 함.
+   * wrangler.toml vars에 두지 말고 .dev.vars / secret 으로만 주입한다.
+   */
+  APP_API_KEY?: string;
   /** 순대차 등록 요청 Slack Incoming Webhook. 없으면 로그. */
   SLACK_WEBHOOK_REGISTRATION_URL?: string;
   /** 정보 제보(수정) Slack Incoming Webhook. 없으면 로그. */
@@ -62,6 +67,17 @@ export interface StoreRow {
 
 export interface StoreLocationRow {
   store_id: string;
+  lat: number;
+  lng: number;
+  address: string;
+  location_note: string | null;
+  updated_at: string;
+}
+
+/** 0=일 … 6=토. 요일별 출몰 위치 */
+export interface StoreDayLocationRow {
+  store_id: string;
+  day_of_week: number;
   lat: number;
   lng: number;
   address: string;

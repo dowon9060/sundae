@@ -6,6 +6,7 @@ import type {
   NearbyStoreResult,
   ScheduleExceptionRow,
   StoreCategory,
+  StoreDayLocationRow,
   StoreLocationRow,
   StoreRow,
   StoreStatus,
@@ -16,6 +17,79 @@ import { isOpenAtMinutes, seoulCalendar } from './seoulTime';
 import { getTodayVerifyCounts, getVerifiedStoreIds } from './verifications';
 
 const DAY_LABELS = ['일', '월', '화', '수', '목', '금', '토'];
+/** 월→일 표시·대표 위치 선정 순서 */
+export const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
+
+export type DayLocationInput = {
+  day_of_week: number;
+  lat: number;
+  lng: number;
+  address: string;
+  location_note?: string | null;
+};
+
+export function pickPrimaryDayLocation(
+  days: DayLocationInput[]
+): DayLocationInput {
+  for (const day of WEEKDAY_ORDER) {
+    const found = days.find((d) => d.day_of_week === day);
+    if (found) return found;
+  }
+  return days[0];
+}
+
+export function normalizeDayLocations(
+  input: unknown
+): DayLocationInput[] | { error: string } {
+  if (!Array.isArray(input) || input.length === 0) {
+    return { error: 'day_locations에 하나 이상 주소를 넣어 주세요.' };
+  }
+  const seen = new Set<number>();
+  const days: DayLocationInput[] = [];
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object') {
+      return { error: 'day_locations 형식이 올바르지 않습니다.' };
+    }
+    const row = raw as Record<string, unknown>;
+    const day = Number(row.day_of_week);
+    if (!Number.isInteger(day) || day < 0 || day > 6) {
+      return { error: 'day_of_week는 0~6이어야 합니다.' };
+    }
+    if (seen.has(day)) {
+      return { error: '같은 요일이 중복되었습니다.' };
+    }
+    seen.add(day);
+    const lat = Number(row.lat);
+    const lng = Number(row.lng);
+    const address = typeof row.address === 'string' ? row.address.trim() : '';
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+      return { error: '위도가 올바르지 않습니다.' };
+    }
+    if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+      return { error: '경도가 올바르지 않습니다.' };
+    }
+    if (lat === 0 && lng === 0) {
+      return { error: '주소 검색이나 지도로 위치를 지정해 주세요.' };
+    }
+    if (!address) {
+      return { error: '주소가 비어 있습니다.' };
+    }
+    const note =
+      typeof row.location_note === 'string'
+        ? row.location_note.trim() || null
+        : row.location_note === null
+          ? null
+          : undefined;
+    days.push({
+      day_of_week: day,
+      lat,
+      lng,
+      address,
+      location_note: note ?? null,
+    });
+  }
+  return days;
+}
 
 export const MAX_STORE_PHOTOS = 5;
 const MAX_PHOTO_URL_LENGTH = 1000;
@@ -251,7 +325,9 @@ export async function listNearbyStores(
       bh.open_time,
       bh.close_time
     FROM stores s
-    INNER JOIN store_locations l ON l.store_id = s.id
+    INNER JOIN store_day_locations l
+      ON l.store_id = s.id
+      AND l.day_of_week = ?
     INNER JOIN business_hours bh
       ON bh.store_id = s.id
       AND bh.day_of_week = ?
@@ -263,6 +339,7 @@ export async function listNearbyStores(
       AND l.lng BETWEEN ? AND ?
   `;
   const binds: (string | number)[] = [
+    dayOfWeek,
     dayOfWeek,
     minLat,
     maxLat,
@@ -447,22 +524,30 @@ export async function getStoreById(
   id: string,
   userLat?: number,
   userLng?: number,
-  clientId?: string
+  clientId?: string,
+  dayOfWeek?: number
 ) {
   const staleDays = Number(env.LOCATION_STALE_DAYS || '14');
+  const seoul = seoulCalendar();
+  const day =
+    dayOfWeek != null && dayOfWeek >= 0 && dayOfWeek <= 6
+      ? dayOfWeek
+      : seoul.dayOfWeek;
   const row = await env.DB.prepare(
     `SELECT
       s.*,
-      l.lat,
-      l.lng,
-      l.address,
-      l.location_note,
-      l.updated_at AS location_updated_at
+      COALESCE(dl.lat, l.lat) AS lat,
+      COALESCE(dl.lng, l.lng) AS lng,
+      COALESCE(dl.address, l.address) AS address,
+      COALESCE(dl.location_note, l.location_note) AS location_note,
+      COALESCE(dl.updated_at, l.updated_at) AS location_updated_at
     FROM stores s
     INNER JOIN store_locations l ON l.store_id = s.id
+    LEFT JOIN store_day_locations dl
+      ON dl.store_id = s.id AND dl.day_of_week = ?
     WHERE s.id = ?`
   )
-    .bind(id)
+    .bind(day, id)
     .first<StoreWithLocation>();
 
   if (!row) return null;
@@ -576,6 +661,62 @@ export async function updateStoreLocation(
     .first<StoreLocationRow>();
 }
 
+export async function getStoreDayLocations(
+  env: Env,
+  storeId: string
+): Promise<StoreDayLocationRow[]> {
+  const result = await env.DB.prepare(
+    `SELECT * FROM store_day_locations WHERE store_id = ?`
+  )
+    .bind(storeId)
+    .all<StoreDayLocationRow>();
+  const rows = result.results ?? [];
+  const orderIndex = (day: number) => {
+    const i = WEEKDAY_ORDER.findIndex((d) => d === day);
+    return i === -1 ? 99 : i;
+  };
+  rows.sort((a, b) => orderIndex(a.day_of_week) - orderIndex(b.day_of_week));
+  return rows;
+}
+
+/** 요일별 위치를 통째로 교체하고, 대표 위치(store_locations)도 맞춘다. */
+export async function replaceStoreDayLocations(
+  env: Env,
+  storeId: string,
+  days: DayLocationInput[]
+) {
+  await env.DB.prepare(`DELETE FROM store_day_locations WHERE store_id = ?`)
+    .bind(storeId)
+    .run();
+
+  for (const day of days) {
+    await env.DB.prepare(
+      `INSERT INTO store_day_locations (
+         store_id, day_of_week, lat, lng, address, location_note, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`
+    )
+      .bind(
+        storeId,
+        day.day_of_week,
+        day.lat,
+        day.lng,
+        day.address,
+        day.location_note ?? null
+      )
+      .run();
+  }
+
+  const primary = pickPrimaryDayLocation(days);
+  await updateStoreLocation(env, storeId, {
+    lat: primary.lat,
+    lng: primary.lng,
+    address: primary.address,
+    location_note: primary.location_note ?? null,
+  });
+
+  return getStoreDayLocations(env, storeId);
+}
+
 export async function updateStoreHours(
   env: Env,
   storeId: string,
@@ -606,6 +747,22 @@ export async function updateStoreHours(
   }
 
   return getHours(env, storeId);
+}
+
+/** 월~일 동일 운영시간. 휴무 없음. */
+export async function setUnifiedStoreHours(
+  env: Env,
+  storeId: string,
+  openTime: string,
+  closeTime: string
+) {
+  const hours = [0, 1, 2, 3, 4, 5, 6].map((day_of_week) => ({
+    day_of_week,
+    open_time: openTime,
+    close_time: closeTime,
+    is_closed: false,
+  }));
+  return updateStoreHours(env, storeId, hours);
 }
 
 /** 시·도 접두 (address LIKE 필터용) */
@@ -745,13 +902,22 @@ export async function listAdminStores(
 export async function getAdminStoreDetail(env: Env, id: string) {
   const store = await getStoreById(env, id);
   if (!store) return null;
-  const menus = await getMenus(env, id);
-  const hoursData = await getHours(env, id);
+  const [menus, hoursData, dayLocations] = await Promise.all([
+    getMenus(env, id),
+    getHours(env, id),
+    getStoreDayLocations(env, id),
+  ]);
+  const openDays = hoursData.hours.filter((h) => !h.is_closed && h.open_time);
+  const unifiedOpen = openDays[0]?.open_time ?? null;
+  const unifiedClose = openDays[0]?.close_time ?? null;
   return {
     ...store,
     region: extractRegion(store.address),
     menus,
     hours: hoursData.hours,
+    open_time: unifiedOpen,
+    close_time: unifiedClose,
+    day_locations: dayLocations,
     today_exception: hoursData.today_exception,
   };
 }
@@ -776,6 +942,11 @@ export type CreateStoreInput = {
     close_time?: string | null;
     is_closed: boolean;
   }>;
+  /** 요일별 위치. 있으면 대표 lat/address 대신 이걸 기준으로 저장 */
+  day_locations?: DayLocationInput[];
+  /** 전 요일 공통 운영시간 (휴무 없음) */
+  open_time?: string | null;
+  close_time?: string | null;
 };
 
 export async function createStore(env: Env, input: CreateStoreInput) {
@@ -784,6 +955,18 @@ export async function createStore(env: Env, input: CreateStoreInput) {
   const status = input.status ?? 'active';
   const photoUrls =
     input.photo_urls ?? (input.photo_url?.trim() ? [input.photo_url.trim()] : []);
+
+  const dayLocations =
+    input.day_locations?.length
+      ? input.day_locations
+      : WEEKDAY_ORDER.map((day_of_week) => ({
+          day_of_week,
+          lat: input.lat,
+          lng: input.lng,
+          address: input.address.trim(),
+          location_note: input.location_note?.trim() || null,
+        }));
+  const primary = pickPrimaryDayLocation(dayLocations);
 
   await env.DB.prepare(
     `INSERT INTO stores (id, name, category, description, photo_url, photo_urls, status, business_status, created_at)
@@ -801,18 +984,15 @@ export async function createStore(env: Env, input: CreateStoreInput) {
     )
     .run();
 
-  await env.DB.prepare(
-    `INSERT INTO store_locations (store_id, lat, lng, address, location_note, updated_at)
-     VALUES (?, ?, ?, ?, ?, datetime('now'))`
-  )
-    .bind(
-      id,
-      input.lat,
-      input.lng,
-      input.address.trim(),
-      input.location_note?.trim() || null
-    )
-    .run();
+  await replaceStoreDayLocations(env, id, dayLocations);
+
+  // replaceStoreDayLocations가 store_locations도 쓰지만, primary는 명시적으로 맞춤
+  await updateStoreLocation(env, id, {
+    lat: primary.lat,
+    lng: primary.lng,
+    address: primary.address,
+    location_note: primary.location_note ?? null,
+  });
 
   if (input.menus?.length) {
     let sort = 0;
@@ -829,7 +1009,9 @@ export async function createStore(env: Env, input: CreateStoreInput) {
     }
   }
 
-  if (input.hours?.length) {
+  if (input.open_time && input.close_time) {
+    await setUnifiedStoreHours(env, id, input.open_time, input.close_time);
+  } else if (input.hours?.length) {
     await updateStoreHours(env, id, input.hours);
   }
 
@@ -849,6 +1031,9 @@ export type UpdateStoreInput = {
   address?: string;
   location_note?: string | null;
   menus?: Array<{ name: string; price: number; photo_url?: string | null }>;
+  day_locations?: DayLocationInput[];
+  open_time?: string | null;
+  close_time?: string | null;
 };
 
 export async function updateStore(
@@ -902,37 +1087,45 @@ export async function updateStore(
       .run();
   }
 
-  const hasLocationUpdate =
-    input.lat != null ||
-    input.lng != null ||
-    input.address != null ||
-    input.location_note !== undefined;
+  if (input.day_locations?.length) {
+    await replaceStoreDayLocations(env, id, input.day_locations);
+  } else {
+    const hasLocationUpdate =
+      input.lat != null ||
+      input.lng != null ||
+      input.address != null ||
+      input.location_note !== undefined;
 
-  if (hasLocationUpdate) {
-    const current = await env.DB.prepare(
-      `SELECT * FROM store_locations WHERE store_id = ?`
-    )
-      .bind(id)
-      .first<StoreLocationRow>();
+    if (hasLocationUpdate) {
+      const current = await env.DB.prepare(
+        `SELECT * FROM store_locations WHERE store_id = ?`
+      )
+        .bind(id)
+        .first<StoreLocationRow>();
 
-    const lat = input.lat ?? current?.lat;
-    const lng = input.lng ?? current?.lng;
-    const address = input.address?.trim() ?? current?.address;
-    const location_note =
-      input.location_note !== undefined
-        ? input.location_note?.trim() || null
-        : current?.location_note ?? null;
+      const lat = input.lat ?? current?.lat;
+      const lng = input.lng ?? current?.lng;
+      const address = input.address?.trim() ?? current?.address;
+      const location_note =
+        input.location_note !== undefined
+          ? input.location_note?.trim() || null
+          : current?.location_note ?? null;
 
-    if (lat == null || lng == null || !address) {
-      throw new Error('LOCATION_INCOMPLETE');
+      if (lat == null || lng == null || !address) {
+        throw new Error('LOCATION_INCOMPLETE');
+      }
+
+      await updateStoreLocation(env, id, {
+        lat,
+        lng,
+        address,
+        location_note,
+      });
     }
+  }
 
-    await updateStoreLocation(env, id, {
-      lat,
-      lng,
-      address,
-      location_note,
-    });
+  if (input.open_time && input.close_time) {
+    await setUnifiedStoreHours(env, id, input.open_time, input.close_time);
   }
 
   if (input.menus) {

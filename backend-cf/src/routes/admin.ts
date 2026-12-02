@@ -14,7 +14,10 @@ import {
   listAdminStores,
   listRegionsWithCounts,
   MAX_STORE_PHOTOS,
+  normalizeDayLocations,
   normalizePhotoUrls,
+  pickPrimaryDayLocation,
+  setUnifiedStoreHours,
   updateStore,
   updateStoreHours,
   updateStoreLocation,
@@ -232,6 +235,9 @@ admin.post('/stores', async (c) => {
       close_time?: string | null;
       is_closed: boolean;
     }>;
+    day_locations?: unknown;
+    open_time?: string | null;
+    close_time?: string | null;
   }>();
 
   if (!body.name?.trim()) {
@@ -240,13 +246,35 @@ admin.post('/stores', async (c) => {
   if (!body.category || !CATEGORIES.has(body.category)) {
     return c.json({ error: 'category가 올바르지 않습니다.' }, 400);
   }
-  if (typeof body.lat !== 'number' || typeof body.lng !== 'number') {
+
+  let dayLocations =
+    body.day_locations != null
+      ? normalizeDayLocations(body.day_locations)
+      : null;
+  if (dayLocations && 'error' in dayLocations) {
+    return c.json({ error: dayLocations.error }, 400);
+  }
+
+  let lat = body.lat;
+  let lng = body.lng;
+  let address = body.address;
+  let locationNote = body.location_note;
+
+  if (dayLocations) {
+    const primary = pickPrimaryDayLocation(dayLocations);
+    lat = primary.lat;
+    lng = primary.lng;
+    address = primary.address;
+    locationNote = primary.location_note ?? null;
+  }
+
+  if (typeof lat !== 'number' || typeof lng !== 'number') {
     return c.json({ error: 'lat, lng가 필요합니다.' }, 400);
   }
-  if (body.lat < -90 || body.lat > 90 || body.lng < -180 || body.lng > 180) {
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
     return c.json({ error: '좌표 범위가 올바르지 않습니다.' }, 400);
   }
-  if (!body.address?.trim()) {
+  if (!address?.trim()) {
     return c.json({ error: 'address가 필요합니다.' }, 400);
   }
   if (body.business_status && !BUSINESS_STATUSES.has(body.business_status)) {
@@ -255,23 +283,32 @@ admin.post('/stores', async (c) => {
   if (body.status && !STATUSES.has(body.status)) {
     return c.json({ error: 'status가 올바르지 않습니다.' }, 400);
   }
+  if (
+    (body.open_time != null && !body.close_time) ||
+    (body.close_time != null && !body.open_time)
+  ) {
+    return c.json({ error: 'open_time과 close_time을 함께 넣어 주세요.' }, 400);
+  }
   const photos = readPhotoUrls(body.photo_urls);
   if (photos.error) return c.json({ error: photos.error }, 400);
 
   const data = await createStore(c.env, {
     name: body.name,
     category: body.category as StoreCategory,
-    lat: body.lat,
-    lng: body.lng,
-    address: body.address,
+    lat,
+    lng,
+    address,
     description: body.description,
     photo_url: body.photo_url,
     photo_urls: photos.urls,
-    location_note: body.location_note,
+    location_note: locationNote,
     business_status: body.business_status as BusinessStatus | undefined,
     status: body.status as StoreStatus | undefined,
     menus: body.menus,
     hours: body.hours,
+    day_locations: dayLocations ?? undefined,
+    open_time: body.open_time,
+    close_time: body.close_time,
   });
   return c.json({ data }, 201);
 });
@@ -291,6 +328,9 @@ admin.patch('/stores/:id', async (c) => {
     address?: string;
     location_note?: string | null;
     menus?: Array<{ name: string; price: number; photo_url?: string | null }>;
+    day_locations?: unknown;
+    open_time?: string | null;
+    close_time?: string | null;
   }>();
 
   if (body.category && !CATEGORIES.has(body.category)) {
@@ -307,6 +347,19 @@ admin.patch('/stores/:id', async (c) => {
   }
   if (body.lng != null && (typeof body.lng !== 'number' || body.lng < -180 || body.lng > 180)) {
     return c.json({ error: 'lng가 올바르지 않습니다.' }, 400);
+  }
+  let dayLocations =
+    body.day_locations != null
+      ? normalizeDayLocations(body.day_locations)
+      : null;
+  if (dayLocations && 'error' in dayLocations) {
+    return c.json({ error: dayLocations.error }, 400);
+  }
+  if (
+    (body.open_time != null && !body.close_time) ||
+    (body.close_time != null && !body.open_time)
+  ) {
+    return c.json({ error: 'open_time과 close_time을 함께 넣어 주세요.' }, 400);
   }
   const photos = readPhotoUrls(body.photo_urls);
   if (photos.error) return c.json({ error: photos.error }, 400);
@@ -325,6 +378,9 @@ admin.patch('/stores/:id', async (c) => {
       address: body.address,
       location_note: body.location_note,
       menus: body.menus,
+      day_locations: dayLocations ?? undefined,
+      open_time: body.open_time,
+      close_time: body.close_time,
     });
     if (!data) {
       return c.json({ error: '판매점을 찾을 수 없습니다.' }, 404);
@@ -372,16 +428,31 @@ admin.patch('/stores/:id/hours', async (c) => {
   }
 
   const body = await c.req.json<{
-    hours: Array<{
+    hours?: Array<{
       day_of_week: number;
       open_time?: string | null;
       close_time?: string | null;
       is_closed: boolean;
     }>;
+    open_time?: string | null;
+    close_time?: string | null;
   }>();
 
+  if (body.open_time && body.close_time) {
+    const data = await setUnifiedStoreHours(
+      c.env,
+      id,
+      body.open_time,
+      body.close_time
+    );
+    return c.json({ data });
+  }
+
   if (!Array.isArray(body.hours) || body.hours.length === 0) {
-    return c.json({ error: 'hours 배열이 필요합니다.' }, 400);
+    return c.json(
+      { error: 'open_time/close_time 또는 hours 배열이 필요합니다.' },
+      400
+    );
   }
 
   const data = await updateStoreHours(c.env, id, body.hours);
