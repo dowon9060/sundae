@@ -749,19 +749,26 @@ export async function updateStoreHours(
   return getHours(env, storeId);
 }
 
-/** 월~일 동일 운영시간. 휴무 없음. */
+/** 월~일 동일 운영시간. closedDays는 휴무(앱에 '휴무' 표시). */
 export async function setUnifiedStoreHours(
   env: Env,
   storeId: string,
   openTime: string,
-  closeTime: string
+  closeTime: string,
+  closedDays: number[] = []
 ) {
-  const hours = [0, 1, 2, 3, 4, 5, 6].map((day_of_week) => ({
-    day_of_week,
-    open_time: openTime,
-    close_time: closeTime,
-    is_closed: false,
-  }));
+  const closed = new Set(
+    closedDays.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+  );
+  const hours = [0, 1, 2, 3, 4, 5, 6].map((day_of_week) => {
+    const is_closed = closed.has(day_of_week);
+    return {
+      day_of_week,
+      open_time: is_closed ? null : openTime,
+      close_time: is_closed ? null : closeTime,
+      is_closed,
+    };
+  });
   return updateStoreHours(env, storeId, hours);
 }
 
@@ -944,9 +951,11 @@ export type CreateStoreInput = {
   }>;
   /** 요일별 위치. 있으면 대표 lat/address 대신 이걸 기준으로 저장 */
   day_locations?: DayLocationInput[];
-  /** 전 요일 공통 운영시간 (휴무 없음) */
+  /** 영업 요일 공통 운영시간 */
   open_time?: string | null;
   close_time?: string | null;
+  /** 휴무 요일(0=일…6=토). 앱에 '휴무'로 표시 */
+  closed_days?: number[];
 };
 
 export async function createStore(env: Env, input: CreateStoreInput) {
@@ -1010,7 +1019,13 @@ export async function createStore(env: Env, input: CreateStoreInput) {
   }
 
   if (input.open_time && input.close_time) {
-    await setUnifiedStoreHours(env, id, input.open_time, input.close_time);
+    await setUnifiedStoreHours(
+      env,
+      id,
+      input.open_time,
+      input.close_time,
+      input.closed_days ?? []
+    );
   } else if (input.hours?.length) {
     await updateStoreHours(env, id, input.hours);
   }
@@ -1034,6 +1049,7 @@ export type UpdateStoreInput = {
   day_locations?: DayLocationInput[];
   open_time?: string | null;
   close_time?: string | null;
+  closed_days?: number[];
 };
 
 export async function updateStore(
@@ -1125,7 +1141,13 @@ export async function updateStore(
   }
 
   if (input.open_time && input.close_time) {
-    await setUnifiedStoreHours(env, id, input.open_time, input.close_time);
+    await setUnifiedStoreHours(
+      env,
+      id,
+      input.open_time,
+      input.close_time,
+      input.closed_days ?? []
+    );
   }
 
   if (input.menus) {

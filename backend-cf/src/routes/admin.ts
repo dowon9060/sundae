@@ -70,6 +70,26 @@ function readPhotoUrls(value: unknown): { urls?: string[]; error?: string } {
     };
   }
 }
+
+function readClosedDays(value: unknown): { days?: number[]; error?: string } {
+  if (value === undefined) return { days: [] };
+  if (!Array.isArray(value)) {
+    return { error: 'closed_days는 배열이어야 합니다.' };
+  }
+  const days: number[] = [];
+  const seen = new Set<number>();
+  for (const raw of value) {
+    const day = Number(raw);
+    if (!Number.isInteger(day) || day < 0 || day > 6) {
+      return { error: 'closed_days는 0~6 요일만 넣을 수 있습니다.' };
+    }
+    if (seen.has(day)) continue;
+    seen.add(day);
+    days.push(day);
+  }
+  return { days };
+}
+
 const BUSINESS_STATUSES = new Set(['expected', 'confirmed_open', 'unknown']);
 
 admin.use('*', async (c, next) => {
@@ -238,6 +258,7 @@ admin.post('/stores', async (c) => {
     day_locations?: unknown;
     open_time?: string | null;
     close_time?: string | null;
+    closed_days?: unknown;
   }>();
 
   if (!body.name?.trim()) {
@@ -289,6 +310,8 @@ admin.post('/stores', async (c) => {
   ) {
     return c.json({ error: 'open_time과 close_time을 함께 넣어 주세요.' }, 400);
   }
+  const closedDays = readClosedDays(body.closed_days);
+  if (closedDays.error) return c.json({ error: closedDays.error }, 400);
   const photos = readPhotoUrls(body.photo_urls);
   if (photos.error) return c.json({ error: photos.error }, 400);
 
@@ -309,6 +332,7 @@ admin.post('/stores', async (c) => {
     day_locations: dayLocations ?? undefined,
     open_time: body.open_time,
     close_time: body.close_time,
+    closed_days: closedDays.days,
   });
   return c.json({ data }, 201);
 });
@@ -331,6 +355,7 @@ admin.patch('/stores/:id', async (c) => {
     day_locations?: unknown;
     open_time?: string | null;
     close_time?: string | null;
+    closed_days?: unknown;
   }>();
 
   if (body.category && !CATEGORIES.has(body.category)) {
@@ -361,6 +386,8 @@ admin.patch('/stores/:id', async (c) => {
   ) {
     return c.json({ error: 'open_time과 close_time을 함께 넣어 주세요.' }, 400);
   }
+  const closedDays = readClosedDays(body.closed_days);
+  if (closedDays.error) return c.json({ error: closedDays.error }, 400);
   const photos = readPhotoUrls(body.photo_urls);
   if (photos.error) return c.json({ error: photos.error }, 400);
 
@@ -381,6 +408,7 @@ admin.patch('/stores/:id', async (c) => {
       day_locations: dayLocations ?? undefined,
       open_time: body.open_time,
       close_time: body.close_time,
+      closed_days: closedDays.days,
     });
     if (!data) {
       return c.json({ error: '판매점을 찾을 수 없습니다.' }, 404);
@@ -436,14 +464,18 @@ admin.patch('/stores/:id/hours', async (c) => {
     }>;
     open_time?: string | null;
     close_time?: string | null;
+    closed_days?: unknown;
   }>();
 
   if (body.open_time && body.close_time) {
+    const closedDays = readClosedDays(body.closed_days);
+    if (closedDays.error) return c.json({ error: closedDays.error }, 400);
     const data = await setUnifiedStoreHours(
       c.env,
       id,
       body.open_time,
-      body.close_time
+      body.close_time,
+      closedDays.days ?? []
     );
     return c.json({ data });
   }

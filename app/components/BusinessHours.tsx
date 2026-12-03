@@ -6,15 +6,22 @@ interface Props {
   hours: BusinessHour[];
 }
 
+const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
+
 export function BusinessHours({ hours }: Props) {
+  const ordered = [...hours].sort(
+    (a, b) =>
+      WEEKDAY_ORDER.indexOf(a.day_of_week) - WEEKDAY_ORDER.indexOf(b.day_of_week)
+  );
+
   return (
     <View style={styles.section}>
       <Text style={styles.title}>요일별 운영시간</Text>
       <View style={styles.grid}>
-        {hours.map((h) => (
+        {ordered.map((h) => (
           <View key={h.day_of_week} style={styles.row}>
             <Text style={styles.day}>{h.day_label}</Text>
-            <Text style={styles.time}>
+            <Text style={[styles.time, h.is_closed && styles.closed]}>
               {h.is_closed ? '휴무' : `${h.open_time} ~ ${h.close_time}`}
             </Text>
           </View>
@@ -53,5 +60,8 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     color: colors.text,
     fontSize: 14,
+  },
+  closed: {
+    color: colors.textSecondary,
   },
 });
